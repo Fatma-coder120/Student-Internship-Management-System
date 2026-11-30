@@ -1,9 +1,3 @@
-"""Student Internship Management System — Python implementation of the documented
-Elaboration 1/2 core use cases, UML domain model, and design-pattern examples.
-
-Technologies: Python's standard-library HTTP server, HTML/CSS and MySQL.
-The original five MySQL tables and their existing data are preserved.
-"""
 import hashlib
 import hmac
 import html
@@ -14,8 +8,7 @@ from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-# The application uses documented domain classes, role-specific dashboards,
-# and an in-app notification adapter; it retains the working account adapters.
+
 from user_account_patterns import AccountAdapterFactory
 from dashboard_patterns import DashboardFactory
 from internship_models import Student, Employer, Coordinator, Internship
@@ -29,11 +22,22 @@ except ImportError:
 
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("SIMS_PORT", "8000"))
-SESSIONS = {}  # Local classroom prototype: sessions reset when server stops.
+SESSIONS = {}  
 
 
 def escape(value):
     return html.escape(str(value if value is not None else ""), quote=True)
+
+
+def status_badge(value):
+    key = str(value).lower()
+    style = key if key in ("open", "closed", "submitted", "accepted", "declined") else "neutral"
+    return f'<span class="status status-{style}">{escape(str(value).title())}</span>'
+
+
+def preview(value):
+    text = " ".join(str(value or "").split())
+    return escape(text[:220].rsplit(" ", 1)[0] + "…" if len(text) > 220 else text)
 
 
 def _esc_plain(value):
@@ -83,8 +87,8 @@ def layout(title, content, user=None, csrf="", message=""):
                   f'value="{escape(csrf)}"><button class="nav-button">Log out</button></form>')
     else:
         links += ' <a href="/register">Register</a> <a href="/login">Log in</a>'
-    alert = f'<div class="alert">{escape(message)}</div>' if message else ""
-    return f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{escape(title)} — SIMS</title><link rel="stylesheet" href="{CSS}"></head><body><header><div class="wrap header"><strong>SIMS</strong><nav>{links}</nav></div></header><main class="wrap"><h1>{escape(title)}</h1>{alert}{content}</main><footer class="wrap">Student Internship Management System</footer></body></html>'''
+    alert = f'<div class="alert" role="status">{escape(message)}</div>' if message else ""
+    return f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{escape(title)} — SIMS</title><link rel="stylesheet" href="{CSS}"></head><body><header><div class="wrap header"><a class="brand" href="/internships">SIMS <small>Internship portal</small></a><nav aria-label="Main navigation">{links}</nav></div></header><a class="skip-link" href="#main">Skip to content</a><main id="main" class="wrap"><h1>{escape(title)}</h1>{alert}{content}</main><footer class="wrap">Student Internship Management System</footer></body></html>'''
 
 
 def form_field(name, label, typ="text", required=True, extra=""):
@@ -190,8 +194,7 @@ class SIMSHandler(BaseHTTPRequestHandler):
             if path == "/dashboard":
                 user = self._require()
                 if user is None: return
-                # FACTORY (GoF example): documented role-specific dashboard selection.
-                # POLYMORPHISM (GRASP): render() dispatches to the actual role subclass.
+                
                 title, content = DashboardFactory.createDashboard(user["role"]).render(user, query)
                 return self._send(title, content)
             if path == "/internships":
@@ -200,8 +203,12 @@ class SIMSHandler(BaseHTTPRequestHandler):
                     jobs = Student(actor["id"], actor["name"], actor.get("email", ""), query).browseInternships()
                 else:
                     jobs = query("SELECT i.id,i.title,i.description,u.company_name employer FROM internships i JOIN employers u ON u.id=i.employer_id WHERE i.status='open' ORDER BY i.id DESC", many=True)
-                cards = ''.join(f'<article class="card"><h2>{escape(j["title"])}</h2><p>{escape(j["description"])}</p><p class="muted">Employer: {escape(j["employer"])}</p><a href="/internships/{j["id"]}">View opportunity</a></article>' for j in jobs)
-                return self._send("Internship opportunities", cards or "<p>No internship opportunities have been posted.</p>")
+                term = parse_qs(urlparse(self.path).query).get("q", [""])[0].strip()[:120]
+                if term:
+                    jobs = [j for j in jobs if term.casefold() in " ".join(str(j[k] or "") for k in ("title", "description", "employer")).casefold()]
+                search = (f'<p class="intro">Find your next learning opportunity. Explore open internships and apply online.</p><form class="search-form" method="get" action="/internships"><label for="q">Search internships</label><div class="search-row"><input id="q" name="q" value="{escape(term)}" placeholder="Title, skill or employer"><button>Search</button><a href="/internships">Clear</a></div></form><p class="muted">{len(jobs)} opportunities found</p>')
+                cards = ''.join(f'<article class="card opportunity"><div>{status_badge("open")}</div><h2>{escape(j["title"])}</h2><p class="muted">Employer: {escape(j["employer"])}</p><p>{preview(j["description"])}</p><a class="action" href="/internships/{j["id"]}">View opportunity</a></article>' for j in jobs)
+                return self._send("Internship opportunities", search + ('<div class="opportunity-grid">' + cards + '</div>' if cards else '<div class="card">No matching internship opportunities. <a href="/internships">View all opportunities</a>.</div>'))
             if path == "/internships/new":
                 user = self._require("employer")
                 if user is None: return
@@ -231,7 +238,7 @@ class SIMSHandler(BaseHTTPRequestHandler):
                 job_id = int(path.rsplit("/", 1)[1])
                 j = Internship.displayDetails(query, job_id)
                 if not j: return self._send("Not found", "<p>Internship not found.</p>", 404)
-                content = f'<article class="card"><h2>{escape(j["title"])}</h2><p>{escape(j["description"])}</p><p>Employer: {escape(j["employer"])}</p><p>Status: {escape(j["status"])}</p></article>'
+                content = f'<article class="card"><h2>{escape(j["title"])}</h2><p class="description">{escape(j["description"])}</p><p>Employer: {escape(j["employer"])}</p><p>Status: {status_badge(j["status"])}</p></article>'
                 if session["user"] and session["user"]["role"] == "student" and j["status"] == "open":
                     content += f'<form method="post" action="/apply/{job_id}">' + csrf_field(session) + '<button>Apply for internship</button></form>'
                 return self._send("Internship details", content)
@@ -248,18 +255,18 @@ class SIMSHandler(BaseHTTPRequestHandler):
                     return self._send("Access denied", "<p>This posting is not yours.</p>", 403)
                 list_items = ''
                 for r in rows:
-                    choices = ''.join(
-                        f'<option value="{v}">{v.title()}</option>' for v in ("accepted", "declined")
+                    choices = f'<option value="" disabled {"selected" if r["status"] not in ("accepted", "declined") else ""}>Choose decision</option>' + ''.join(
+                        f'<option value="{v}" {"selected" if v == r["status"] else ""}>{v.title()}</option>' for v in ("accepted", "declined")
                     )
                     decision_form = (
                         '<form method="post" action="/applications/decision" class="decision-form">'
                         + csrf_field(session)
                         + f'<input type="hidden" name="application_id" value="{r["id"]}">'
-                        + f'<select name="decision" aria-label="Decision for {_esc_plain(r["full_name"])}">{choices}</select>'
+                        + f'<select name="decision" required aria-label="Decision for {_esc_plain(r["full_name"])}">{choices}</select>'
                         + '<button>Update decision</button></form>'
                     )
                     list_items += (f'<tr><td>{escape(r["full_name"])}</td><td>{escape(r["email"])}</td>'
-                                   f'<td>{escape(r["applied_at"])}</td><td>{escape(r["status"])}</td>'
+                                   f'<td>{escape(r["applied_at"])}</td><td>{status_badge(r["status"])}</td>'
                                    f'<td>{decision_form}</td></tr>')
                 table = ('<table><thead><tr><th>Student</th><th>Email</th><th>Applied</th>'
                          '<th>Status</th><th>Update</th></tr></thead><tbody>' + list_items + '</tbody></table>') if rows else '<p>No applications received yet.</p>'
@@ -271,7 +278,7 @@ class SIMSHandler(BaseHTTPRequestHandler):
                 activities = c.viewActivities()
                 rows = ''.join(
                     f'<tr><td>{escape(a["student_name"])}</td><td>{escape(a["title"])}</td>'
-                    f'<td>{escape(a["status"])}</td><td>{escape(a["applied_at"])}</td></tr>'
+                    f'<td>{status_badge(a["status"])}</td><td>{escape(a["applied_at"])}</td></tr>'
                     for a in activities
                 )
                 output = ('<table><thead><tr><th>Student</th><th>Internship</th><th>Status</th>'
